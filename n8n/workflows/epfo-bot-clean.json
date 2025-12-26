@@ -1,0 +1,501 @@
+{
+  "name": "EPFO WhatsApp Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook - Evolution API",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1.1,
+      "position": [250, 300],
+      "webhookId": "epfo-whatsapp-webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\"status\": \"received\"} }}"
+      },
+      "id": "webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2200, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract message data from Evolution API webhook\nconst data = $input.item.json.data || $input.item.json;\n\n// Get the message details\nconst remoteJid = data.key?.remoteJid || '';\nconst fromMe = data.key?.fromMe || false;\nconst messageText = data.message?.conversation || \n                    data.message?.extendedTextMessage?.text || '';\nconst pushName = data.pushName || 'User';\n\n// Extract phone number (remove @s.whatsapp.net)\nconst phoneNumber = remoteJid.replace('@s.whatsapp.net', '');\n\n// Ignore messages from self\nif (fromMe) {\n  return [{ json: { ignore: true } }];\n}\n\n// Return extracted data\nreturn [{\n  json: {\n    phoneNumber: phoneNumber,\n    message: messageText.trim(),\n    pushName: pushName,\n    remoteJid: remoteJid,\n    timestamp: new Date().toISOString()\n  }\n}];"
+      },
+      "id": "extract-message",
+      "name": "Extract Message Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.ignore }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-ignore",
+      "name": "Check If Ignore",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "mode": "define",
+        "values": {
+          "string": [
+            {
+              "name": "sessions",
+              "value": "{}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "user-sessions",
+      "name": "User Sessions",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.2,
+      "position": [850, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// User Session Storage (in-memory)\n// In production, replace with Redis or Database\n\nconst phoneNumber = $input.item.json.phoneNumber;\nconst message = $input.item.json.message.toLowerCase();\n\n// Get sessions from static node or initialize\nlet sessions = {};\ntry {\n  const sessionData = $('User Sessions').first().json.sessions;\n  if (sessionData && typeof sessionData === 'string') {\n    sessions = JSON.parse(sessionData);\n  } else if (sessionData && typeof sessionData === 'object') {\n    sessions = sessionData;\n  }\n} catch (e) {\n  // Initialize empty if error\n  sessions = {};\n}\n\n// Get or create user session\nif (!sessions[phoneNumber]) {\n  sessions[phoneNumber] = {\n    language: null,\n    state: 'awaiting_language',\n    human_mode: false,\n    uan: null,\n    ppo: null,\n    invalid_count: 0,\n    last_activity: new Date().toISOString()\n  };\n}\n\n// Update last activity\nsessions[phoneNumber].last_activity = new Date().toISOString();\n\n// Check for language change request\nif (message === 'language' || message === 'भाषा' || message === 'భాష') {\n  sessions[phoneNumber].state = 'awaiting_language';\n  sessions[phoneNumber].language = null;\n}\n\n// Check for human handoff triggers\nconst handoffTriggers = ['agent', 'help', 'human', 'talk', 'एजेंट', 'सहायता', 'ఏజెంట్', 'సహాయం'];\nif (handoffTriggers.includes(message) || message === '4') {\n  sessions[phoneNumber].handoff_requested = true;\n}\n\nreturn [{\n  json: {\n    ...($input.item.json),\n    session: sessions[phoneNumber],\n    allSessions: sessions\n  }\n}];"
+      },
+      "id": "get-session",
+      "name": "Get/Create Session",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.session.human_mode }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-human-mode",
+      "name": "Check Human Mode",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.session.handoff_requested }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-handoff",
+      "name": "Check Handoff Request",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1250, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Route to appropriate handler based on state\nconst state = $input.item.json.session.state;\nconst message = $input.item.json.message;\nconst language = $input.item.json.session.language || 'en';\n\nreturn [{\n  json: {\n    ...($input.item.json),\n    routeTo: state,\n    language: language\n  }\n}];"
+      },
+      "id": "state-router",
+      "name": "State Router",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 600]
+    },
+    {
+      "parameters": {
+        "mode": "rules",
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "1",
+                    "leftValue": "={{ $json.routeTo }}",
+                    "rightValue": "awaiting_language",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": false
+            },
+            {
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "2",
+                    "leftValue": "={{ $json.routeTo }}",
+                    "rightValue": "main_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": false
+            },
+            {
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "3",
+                    "leftValue": "={{ $json.routeTo }}",
+                    "rightValue": "member_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": false
+            },
+            {
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "4",
+                    "leftValue": "={{ $json.routeTo }}",
+                    "rightValue": "pensioner_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": false
+            },
+            {
+              "conditions": {
+                "options": {
+                  "leftValue": "",
+                  "caseSensitive": true,
+                  "typeValidation": "strict"
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "id": "5",
+                    "leftValue": "={{ $json.routeTo }}",
+                    "rightValue": "employer_menu",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": false
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      },
+      "id": "switch-state",
+      "name": "Switch State",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1650, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Language Selection Handler\nconst message = $input.item.json.message;\nconst phoneNumber = $input.item.json.phoneNumber;\n\nlet responseText = '';\nlet newLanguage = null;\nlet newState = 'awaiting_language';\n\n// Check language selection\nif (message === '1') {\n  newLanguage = 'en';\n  newState = 'main_menu';\n  responseText = `🏛️ Welcome to EPFO Helpdesk!\\n\\nPlease select your category:\\n\\n1️⃣ Member\\n2️⃣ Pensioner  \\n3️⃣ Employer\\n4️⃣ 💬 Talk to Agent\\n\\nReply with 1, 2, 3 or 4`;\n\n} else if (message === '2') {\n  newLanguage = 'hi';\n  newState = 'main_menu';\n  responseText = `🏛️ EPFO हेल्पडेस्क में आपका स्वागत है!\\n\\nकृपया अपनी श्रेणी चुनें:\\n\\n1️⃣ सदस्य (Member)\\n2️⃣ पेंशनभोगी (Pensioner)\\n3️⃣ नियोक्ता (Employer)\\n4️⃣ 💬 एजेंट से बात करें\\n\\n1, 2, 3 या 4 लिखें`;\n\n} else if (message === '3') {\n  newLanguage = 'te';\n  newState = 'main_menu';\n  responseText = `🏛️ EPFO హెల్ప్‌డెస్క్‌కు స్వాగతం!\\n\\nదయచేసి మీ వర్గాన్ని ఎంచుకోండి:\\n\\n1️⃣ సభ్యుడు (Member)\\n2️⃣ పింఛనుదారు (Pensioner)\\n3️⃣ యజమాని (Employer)\\n4️⃣ 💬 ఏజెంట్‌తో మాట్లాడండి\\n\\n1, 2, 3 లేదా 4 టైప్ చేయండి`;\n\n} else {\n  // Invalid input - show language selection again\n  responseText = `🏛️ EPFO Helpdesk\\n\\nPlease select your language\\nकृपया अपनी भाषा चुनें\\nదయచేసి మీ భాషను ఎంచుకోండి\\n\\n1️⃣ English\\n2️⃣ हिंदी (Hindi)\\n3️⃣ తెలుగు (Telugu)\\n\\nReply 1, 2 or 3`;\n}\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: responseText,\n    newLanguage: newLanguage,\n    newState: newState\n  }\n}];"
+      },
+      "id": "handle-language",
+      "name": "Handle Language Selection",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Main Menu Handler\nconst message = $input.item.json.message;\nconst language = $input.item.json.language;\nconst phoneNumber = $input.item.json.phoneNumber;\n\nlet responseText = '';\nlet newState = 'main_menu';\n\nconst messages = {\n  en: {\n    member: `📋 Member Services\\n\\n1️⃣ Check PF Balance\\n2️⃣ UAN Status\\n3️⃣ Claim Status\\n4️⃣ KYC Update\\n5️⃣ Transfer PF\\n0️⃣ Back to Main Menu\\n\\nReply with number`,\n    pensioner: `👴 Pensioner Services\\n\\n1️⃣ Pension Status\\n2️⃣ Life Certificate (Jeevan Pramaan)\\n3️⃣ PPO Number Query\\n4️⃣ Pension Slip\\n5️⃣ Bank Change Request\\n0️⃣ Back to Main Menu\\n\\nReply with number`,\n    employer: `🏢 Employer Services\\n\\n1️⃣ ECR Filing\\n2️⃣ Establishment Registration\\n3️⃣ UAN Allotment\\n4️⃣ KYC Approval\\n5️⃣ Compliance Status\\n0️⃣ Back to Main Menu\\n\\nReply with number`,\n    invalid: `❓ I didn't understand that.\\n\\nPlease reply with a number from the menu, or type:\\n• \"menu\" - to see main menu\\n• \"agent\" - to talk to a person\\n• \"language\" - to change language`\n  },\n  hi: {\n    member: `📋 सदस्य सेवाएं\\n\\n1️⃣ PF बैलेंस जांचें\\n2️⃣ UAN स्थिति\\n3️⃣ क्लेम स्थिति\\n4️⃣ KYC अपडेट\\n5️⃣ PF ट्रांसफर\\n0️⃣ मुख्य मेनू पर वापस जाएं\\n\\nनंबर लिखें`,\n    pensioner: `👴 पेंशनभोगी सेवाएं\\n\\n1️⃣ पेंशन स्थिति\\n2️⃣ जीवन प्रमाण पत्र\\n3️⃣ PPO नंबर जानकारी\\n4️⃣ पेंशन स्लिप\\n5️⃣ बैंक बदलने का अनुरोध\\n0️⃣ मुख्य मेनू पर वापस जाएं\\n\\nनंबर लिखें`,\n    employer: `🏢 नियोक्ता सेवाएं\\n\\n1️⃣ ECR फाइलिंग\\n2️⃣ स्थापना पंजीकरण\\n3️⃣ UAN आवंटन\\n4️⃣ KYC अनुमोदन\\n5️⃣ अनुपालन स्थिति\\n0️⃣ मुख्य मेनू पर वापस जाएं\\n\\nनंबर लिखें`,\n    invalid: `❓ मुझे समझ नहीं आया।\\n\\nकृपया मेनू से एक नंबर लिखें, या टाइप करें:\\n• \"menu\" - मुख्य मेनू देखने के लिए\\n• \"agent\" - व्यक्ति से बात करने के लिए\\n• \"भाषा\" - भाषा बदलने के लिए`\n  },\n  te: {\n    member: `📋 సభ్యుల సేవలు\\n\\n1️⃣ PF బ్యాలెన్స్ చెక్ చేయండి\\n2️⃣ UAN స్థితి\\n3️⃣ క్లెయిమ్ స్థితి\\n4️⃣ KYC అప్‌డేట్\\n5️⃣ PF ట్రాన్స్‌ఫర్\\n0️⃣ మెయిన్ మెనూకు తిరిగి వెళ్ళండి\\n\\nనంబర్ టైప్ చేయండి`,\n    pensioner: `👴 పింఛనుదారు సేవలు\\n\\n1️⃣ పింఛను స్థితి\\n2️⃣ జీవన ప్రమాణం (Life Certificate)\\n3️⃣ PPO నంబర్ వివరాలు\\n4️⃣ పింఛను స్లిప్\\n5️⃣ బ్యాంక్ మార్పు అభ్యర్థన\\n0️⃣ మెయిన్ మెనూకు తిరిగి వెళ్ళండి\\n\\nనంబర్ టైప్ చేయండి`,\n    employer: `🏢 యజమాని సేవలు\\n\\n1️⃣ ECR ఫైలింగ్\\n2️⃣ సంస్థ నమోదు\\n3️⃣ UAN కేటాయింపు\\n4️⃣ KYC ఆమోదం\\n5️⃣ సమ్మతి స్థితి\\n0️⃣ మెయిన్ మెనూకు తిరిగి వెళ్ళండి\\n\\nనంబర్ టైప్ చేయండి`,\n    invalid: `❓ నాకు అర్థం కాలేదు.\\n\\nదయచేసి మెనూ నుండి నంబర్ టైప్ చేయండి, లేదా టైప్ చేయండి:\\n• \"menu\" - మెయిన్ మెనూ చూడటానికి\\n• \"agent\" - వ్యక్తితో మాట్లాడటానికి\\n• \"భాష\" - భాషను మార్చడానికి`\n  }\n};\n\nif (message === '1' || message.includes('member')) {\n  responseText = messages[language].member;\n  newState = 'member_menu';\n} else if (message === '2' || message.includes('pensioner')) {\n  responseText = messages[language].pensioner;\n  newState = 'pensioner_menu';\n} else if (message === '3' || message.includes('employer')) {\n  responseText = messages[language].employer;\n  newState = 'employer_menu';\n} else {\n  responseText = messages[language].invalid;\n}\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: responseText,\n    newState: newState\n  }\n}];"
+      },
+      "id": "handle-main-menu",
+      "name": "Handle Main Menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 500]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Member Menu Handler\nconst message = $input.item.json.message;\nconst language = $input.item.json.language;\n\nconst responses = {\n  en: {\n    '1': `📊 PF Balance Check\\n\\nYou can check your PF balance through:\\n\\n1️⃣ SMS: Send EPFOHO UAN to 7738299899\\n2️⃣ Missed Call: Give missed call to 011-22901406\\n3️⃣ UMANG App: Download from Play Store/App Store\\n4️⃣ Online: Visit https://passbook.epfindia.gov.in\\n\\n📝 You need: UAN number linked with Aadhaar\\n\\nNeed more help? Reply \"agent\" to talk to our team.`,\n    '2': `🔢 UAN Status\\n\\nTo check/activate your UAN:\\n\\n1️⃣ Visit: https://unifiedportal-mem.epfindia.gov.in\\n2️⃣ Click \"Know Your UAN\"\\n3️⃣ Enter: Member ID, Mobile, Aadhaar/PAN\\n\\nTo Activate UAN:\\n• Click \"Activate UAN\" on the portal\\n• Verify with Aadhaar OTP\\n\\n📞 UAN Helpline: 1800-118-005 (Toll Free)\\n\\nNeed more help? Reply \"agent\"`,\n    '3': `📋 Claim Status\\n\\nCheck your claim status:\\n\\n1️⃣ Visit: https://passbook.epfindia.gov.in/MemberPassBook/login\\n2️⃣ Login with UAN & Password\\n3️⃣ Go to \"Track Claim Status\"\\n\\n⏱️ Normal processing time: 10-20 days\\n\\nCommon reasons for delay:\\n• KYC not updated\\n• Bank details mismatch\\n• Employer approval pending\\n\\nPlease provide your UAN number for specific status.\\nFormat: 12-digit number (e.g., 100123456789)`\n  },\n  hi: {\n    '1': `📊 PF बैलेंस जांचें\\n\\nआप अपना PF बैलेंस इन तरीकों से जांच सकते हैं:\\n\\n1️⃣ SMS: EPFOHO UAN भेजें 7738299899 पर\\n2️⃣ मिस्ड कॉल: 011-22901406 पर मिस्ड कॉल दें\\n3️⃣ UMANG ऐप: Play Store/App Store से डाउनलोड करें\\n4️⃣ ऑनलाइन: https://passbook.epfindia.gov.in पर जाएं\\n\\n📝 आवश्यक: आधार से जुड़ा UAN नंबर\\n\\nऔर मदद चाहिए? \"agent\" लिखें।`,\n    '2': `🔢 UAN स्थिति\\n\\nअपना UAN जांचने/एक्टिवेट करने के लिए:\\n\\n1️⃣ जाएं: https://unifiedportal-mem.epfindia.gov.in\\n2️⃣ \"Know Your UAN\" पर क्लिक करें\\n3️⃣ दर्ज करें: Member ID, मोबाइल, आधार/PAN\\n\\nUAN एक्टिवेट करने के लिए:\\n• पोर्टल पर \"Activate UAN\" पर क्लिक करें\\n• आधार OTP से वेरिफाई करें\\n\\n📞 UAN हेल्पलाइन: 1800-118-005 (टोल फ्री)\\n\\nऔर मदद चाहिए? \"agent\" लिखें`,\n    '3': `📋 क्लेम स्थिति\\n\\nअपने क्लेम की स्थिति जांचें:\\n\\n1️⃣ जाएं: https://passbook.epfindia.gov.in/MemberPassBook/login\\n2️⃣ UAN और पासवर्ड से लॉगिन करें\\n3️⃣ \"Track Claim Status\" पर जाएं\\n\\n⏱️ सामान्य प्रोसेसिंग समय: 10-20 दिन\\n\\nदेरी के सामान्य कारण:\\n• KYC अपडेट नहीं है\\n• बैंक विवरण मेल नहीं खाते\\n• नियोक्ता अनुमोदन लंबित\\n\\nविशेष स्थिति के लिए अपना UAN नंबर दें।\\nफॉर्मेट: 12 अंक (जैसे 100123456789)`\n  },\n  te: {\n    '1': `📊 PF బ్యాలెన్స్ చెక్\\n\\nమీరు మీ PF బ్యాలెన్స్‌ను ఈ విధంగా చెక్ చేయవచ్చు:\\n\\n1️⃣ SMS: EPFOHO UAN ను 7738299899 కు పంపండి\\n2️⃣ మిస్డ్ కాల్: 011-22901406 కు మిస్డ్ కాల్ ఇవ్వండి\\n3️⃣ UMANG యాప్: Play Store/App Store నుండి డౌన్‌లోడ్ చేయండి\\n4️⃣ ఆన్‌లైన్: https://passbook.epfindia.gov.in సందర్శించండి\\n\\n📝 అవసరం: ఆధార్‌తో లింక్ చేసిన UAN నంబర్\\n\\nమరిన్ని సహాయం కావాలా? \"agent\" అని టైప్ చేయండి.`,\n    '2': `🔢 UAN స్థితి\\n\\nమీ UAN తనిఖీ/యాక్టివేట్ చేయడానికి:\\n\\n1️⃣ సందర్శించండి: https://unifiedportal-mem.epfindia.gov.in\\n2️⃣ \"Know Your UAN\" క్లిక్ చేయండి\\n3️⃣ నమోదు చేయండి: Member ID, మొబైల్, ఆధార్/PAN\\n\\nUAN యాక్టివేట్ చేయడానికి:\\n• పోర్టల్‌లో \"Activate UAN\" క్లిక్ చేయండి\\n• ఆధార్ OTP తో వెరిఫై చేయండి\\n\\n📞 UAN హెల్ప్‌లైన్: 1800-118-005 (టోల్ ఫ్రీ)\\n\\nమరిన్ని సహాయం? \"agent\" టైప్ చేయండి`,\n    '3': `📋 క్లెయిమ్ స్థితి\\n\\nమీ క్లెయిమ్ స్థితిని తనిఖీ చేయండి:\\n\\n1️⃣ సందర్శించండి: https://passbook.epfindia.gov.in/MemberPassBook/login\\n2️⃣ UAN & పాస్‌వర్డ్‌తో లాగిన్ చేయండి\\n3️⃣ \"Track Claim Status\" కు వెళ్ళండి\\n\\n⏱️ సాధారణ ప్రాసెసింగ్ సమయం: 10-20 రోజులు\\n\\nఆలస్యానికి సాధారణ కారణాలు:\\n• KYC అప్‌డేట్ కాలేదు\\n• బ్యాంక్ వివరాలు సరిపోలడం లేదు\\n• యజమాని ఆమోదం పెండింగ్‌లో ఉంది\\n\\nనిర్దిష్ట స్థితి కోసం మీ UAN నంబర్ ఇవ్వండి.\\nఫార్మాట్: 12 అంకెలు (ఉదా: 100123456789)`\n  }\n};\n\nconst responseText = responses[language]?.[message] || `Reply with 1-5 for services, 0 for main menu`;\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: responseText\n  }\n}];"
+      },
+      "id": "handle-member-menu",
+      "name": "Handle Member Menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pensioner Menu Handler (code continues...)\nconst message = $input.item.json.message;\nconst language = $input.item.json.language;\n\nconst responses = {\n  en: {\n    '1': `👴 Pension Status\\n\\nTo check pension status:\\n\\n1️⃣ Visit: https://passbook.epfindia.gov.in\\n2️⃣ Click \"Pensioner Portal\"\\n3️⃣ Enter PPO Number\\n\\n📝 Please provide your PPO Number for specific help.\\nFormat: XX/XXX/XXXXXXX (e.g., DL/HYD/1234567)\\n\\nOr reply \"agent\" for personal assistance.`,\n    '2': `📜 Digital Life Certificate (Jeevan Pramaan)\\n\\nSubmit DLC through:\\n\\n1️⃣ Jeevan Pramaan App (Aadhaar + Fingerprint)\\n2️⃣ Face Authentication Technology (FAT)\\n   - Download \"Jeevan Pramaan Face App\"\\n   - Use Aadhaar-linked mobile\\n3️⃣ Visit nearest:\\n   - Post Office (IPPB)\\n   - Bank Branch\\n   - Common Service Centre (CSC)\\n\\n📅 Deadline: November every year\\n\\nNeed help submitting? Reply \"agent\"`\n  },\n  hi: {\n    '1': `👴 पेंशन स्थिति\\n\\nपेंशन स्थिति जांचने के लिए:\\n\\n1️⃣ जाएं: https://passbook.epfindia.gov.in\\n2️⃣ \"Pensioner Portal\" पर क्लिक करें\\n3️⃣ PPO नंबर दर्ज करें\\n\\n📝 विशेष सहायता के लिए अपना PPO नंबर दें।\\nफॉर्मेट: XX/XXX/XXXXXXX (जैसे DL/HYD/1234567)\\n\\nया व्यक्तिगत सहायता के लिए \"agent\" लिखें।`,\n    '2': `📜 डिजिटल जीवन प्रमाण पत्र\\n\\nDLC जमा करने के तरीके:\\n\\n1️⃣ जीवन प्रमाण ऐप (आधार + फिंगरप्रिंट)\\n2️⃣ फेस ऑथेंटिकेशन टेक्नोलॉजी (FAT)\\n   - \"Jeevan Pramaan Face App\" डाउनलोड करें\\n   - आधार से जुड़े मोबाइल का उपयोग करें\\n3️⃣ नजदीकी जाएं:\\n   - पोस्ट ऑफिस (IPPB)\\n   - बैंक शाखा\\n   - कॉमन सर्विस सेंटर (CSC)\\n\\n📅 अंतिम तिथि: हर साल नवंबर\\n\\nजमा करने में मदद? \"agent\" लिखें`\n  },\n  te: {\n    '1': `👴 పింఛను స్థితి\\n\\nపింఛను స్థితి తనిఖీ చేయడానికి:\\n\\n1️⃣ సందర్శించండి: https://passbook.epfindia.gov.in\\n2️⃣ \"Pensioner Portal\" క్లిక్ చేయండి\\n3️⃣ PPO నంబర్ నమోదు చేయండి\\n\\n📝 నిర్దిష్ట సహాయం కోసం మీ PPO నంబర్ ఇవ్వండి.\\nఫార్మాట్: XX/XXX/XXXXXXX (ఉదా: DL/HYD/1234567)\\n\\nలేదా వ్యక్తిగత సహాయం కోసం \"agent\" టైప్ చేయండి.`,\n    '2': `📜 డిజిటల్ జీవన ప్రమాణం\\n\\nDLC సమర్పించే మార్గాలు:\\n\\n1️⃣ జీవన ప్రమాణ్ యాప్ (ఆధార్ + వేలిముద్ర)\\n2️⃣ ఫేస్ ఆథెంటికేషన్ టెక్నాలజీ (FAT)\\n   - \"Jeevan Pramaan Face App\" డౌన్‌లోడ్ చేయండి\\n   - ఆధార్-లింక్డ్ మొబైల్ ఉపయోగించండి\\n3️⃣ సమీపంలోని వీటిని సందర్శించండి:\\n   - పోస్ట్ ఆఫీస్ (IPPB)\\n   - బ్యాంక్ బ్రాంచ్\\n   - కామన్ సర్వీస్ సెంటర్ (CSC)\\n\\n📅 గడువు: ప్రతి సంవత్సరం నవంబర్\\n\\nసమర్పించడంలో సహాయం? \"agent\" టైప్ చేయండి`\n  }\n};\n\nconst responseText = responses[language]?.[message] || `Reply with 1-5 for services, 0 for main menu`;\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: responseText\n  }\n}];"
+      },
+      "id": "handle-pensioner-menu",
+      "name": "Handle Pensioner Menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 700]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Employer Menu Handler\nconst message = $input.item.json.message;\nconst language = $input.item.json.language;\n\nconst responses = {\n  en: {\n    '1': `🏢 ECR Filing\\n\\nFor ECR (Electronic Challan cum Return) filing:\\n\\n1️⃣ Visit: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ Login with credentials\\n3️⃣ Go to Payments → ECR\\n\\nDeadline: 15th of every month\\n\\nNeed help? Reply \"agent\"`,\n    '2': `🏢 Establishment Registration\\n\\nTo register your establishment:\\n\\n1️⃣ Visit: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ Click \"Sign Up\" → \"Establishment Registration\"\\n3️⃣ Fill details and submit documents\\n\\nRequired: PAN, Bank details, Address proof\\n\\nNeed assistance? Reply \"agent\"`\n  },\n  hi: {\n    '1': `🏢 ECR फाइलिंग\\n\\nECR फाइल करने के लिए:\\n\\n1️⃣ जाएं: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ क्रेडेंशियल से लॉगिन करें\\n3️⃣ Payments → ECR पर जाएं\\n\\nअंतिम तिथि: हर महीने की 15 तारीख\\n\\nमदद चाहिए? \"agent\" लिखें`,\n    '2': `🏢 स्थापना पंजीकरण\\n\\nअपनी स्थापना पंजीकृत करने के लिए:\\n\\n1️⃣ जाएं: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ \"Sign Up\" → \"Establishment Registration\" पर क्लिक करें\\n3️⃣ विवरण भरें और दस्तावेज़ जमा करें\\n\\nआवश्यक: PAN, बैंक विवरण, पता प्रमाण\\n\\nसहायता चाहिए? \"agent\" लिखें`\n  },\n  te: {\n    '1': `🏢 ECR ఫైలింగ్\\n\\nECR ఫైల్ చేయడానికి:\\n\\n1️⃣ సందర్శించండి: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ క్రెడెన్షియల్స్‌తో లాగిన్ చేయండి\\n3️⃣ Payments → ECR కు వెళ్ళండి\\n\\nగడువు: ప్రతి నెల 15వ తేదీ\\n\\nసహాయం కావాలా? \"agent\" టైప్ చేయండి`,\n    '2': `🏢 సంస్థ నమోదు\\n\\nమీ సంస్థను నమోదు చేయడానికి:\\n\\n1️⃣ సందర్శించండి: https://unifiedportal-emp.epfindia.gov.in\\n2️⃣ \"Sign Up\" → \"Establishment Registration\" క్లిక్ చేయండి\\n3️⃣ వివరాలు నింపండి మరియు పత్రాలను సమర్పించండి\\n\\nఅవసరం: PAN, బ్యాంక్ వివరాలు, చిరునామా రుజువు\\n\\nసహాయం కావాలా? \"agent\" టైప్ చేయండి`\n  }\n};\n\nconst responseText = responses[language]?.[message] || `Reply with 1-5 for services, 0 for main menu`;\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: responseText\n  }\n}];"
+      },
+      "id": "handle-employer-menu",
+      "name": "Handle Employer Menu",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1850, 800]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Human Handoff Handler\nconst language = $input.item.json.session.language || 'en';\nconst phoneNumber = $input.item.json.phoneNumber;\n\nconst messages = {\n  en: `🤝 Connecting to Agent...\\n\\nPlease wait, a support agent will assist you shortly.\\n\\nOur working hours: Mon-Sat, 9:30 AM - 5:30 PM IST\\n\\n⏱️ Average response time: 5-10 minutes`,\n  hi: `🤝 एजेंट से जोड़ रहे हैं...\\n\\nकृपया प्रतीक्षा करें, एक सहायता एजेंट जल्द ही आपकी सहायता करेगा।\\n\\nहमारे कार्य समय: सोम-शनि, सुबह 9:30 - शाम 5:30\\n\\n⏱️ औसत प्रतिक्रिया समय: 5-10 मिनट`,\n  te: `🤝 ఏజెంట్‌కు కనెక్ట్ చేస్తున్నాము...\\n\\nదయచేసి వేచి ఉండండి, సపోర్ట్ ఏజెంట్ త్వరలో మీకు సహాయం చేస్తారు.\\n\\nమా పని సమయాలు: సోమ-శని, ఉదయం 9:30 - సాయంత్రం 5:30\\n\\n⏱️ సగటు ప్రతిస్పందన సమయం: 5-10 నిమిషాలు`\n};\n\nreturn [{\n  json: {\n    phoneNumber: $input.item.json.phoneNumber,\n    remoteJid: $input.item.json.remoteJid,\n    responseText: messages[language],\n    createChatwootConversation: true\n  }\n}];"
+      },
+      "id": "handle-handoff",
+      "name": "Handle Human Handoff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1450, 400]
+    },
+    {
+      "parameters": {
+        "url": "=http://evolution:8080/message/sendText/epfo-whatsapp",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.EVOLUTION_API_KEY }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "jsonBody": "={\n  \"number\": \"{{ $json.phoneNumber }}\",\n  \"text\": \"{{ $json.responseText }}\"\n}",
+        "options": {}
+      },
+      "id": "send-message",
+      "name": "Send WhatsApp Message",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2050, 600]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.createChatwootConversation }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "check-create-chatwoot",
+      "name": "Check Create Chatwoot",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1650, 400]
+    },
+    {
+      "parameters": {
+        "url": "http://chatwoot:3000/api/v1/accounts/1/conversations",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api_access_token",
+              "value": "={{ $env.CHATWOOT_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "json",
+        "jsonBody": "={\n  \"source_id\": \"{{ $json.phoneNumber }}\",\n  \"inbox_id\": {{ $env.CHATWOOT_INBOX_ID }},\n  \"contact_inbox\": {\n    \"source_id\": \"{{ $json.phoneNumber }}\"\n  },\n  \"additional_attributes\": {\n    \"language\": \"{{ $json.session.language }}\",\n    \"phone\": \"{{ $json.phoneNumber }}\"\n  }\n}",
+        "options": {}
+      },
+      "id": "create-chatwoot-conversation",
+      "name": "Create Chatwoot Conversation",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://chatwoot:3000/api/v1/accounts/1/conversations",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "api_access_token",
+              "value": "={{ $env.CHATWOOT_API_TOKEN }}"
+            }
+          ]
+        },
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "source_id",
+              "value": "={{ $json.phoneNumber }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "forward-to-chatwoot",
+      "name": "Forward to Chatwoot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1250, 200]
+    }
+  ],
+  "connections": {
+    "Webhook - Evolution API": {
+      "main": [[{"node": "Extract Message Data", "type": "main", "index": 0}]]
+    },
+    "Extract Message Data": {
+      "main": [[{"node": "Check If Ignore", "type": "main", "index": 0}]]
+    },
+    "Check If Ignore": {
+      "main": [
+        [{"node": "Webhook Response", "type": "main", "index": 0}],
+        [{"node": "User Sessions", "type": "main", "index": 0}]
+      ]
+    },
+    "User Sessions": {
+      "main": [[{"node": "Get/Create Session", "type": "main", "index": 0}]]
+    },
+    "Get/Create Session": {
+      "main": [[{"node": "Check Human Mode", "type": "main", "index": 0}]]
+    },
+    "Check Human Mode": {
+      "main": [
+        [{"node": "Forward to Chatwoot", "type": "main", "index": 0}],
+        [{"node": "Check Handoff Request", "type": "main", "index": 0}]
+      ]
+    },
+    "Check Handoff Request": {
+      "main": [
+        [{"node": "Handle Human Handoff", "type": "main", "index": 0}],
+        [{"node": "State Router", "type": "main", "index": 0}]
+      ]
+    },
+    "State Router": {
+      "main": [[{"node": "Switch State", "type": "main", "index": 0}]]
+    },
+    "Switch State": {
+      "main": [
+        [{"node": "Handle Language Selection", "type": "main", "index": 0}],
+        [{"node": "Handle Main Menu", "type": "main", "index": 0}],
+        [{"node": "Handle Member Menu", "type": "main", "index": 0}],
+        [{"node": "Handle Pensioner Menu", "type": "main", "index": 0}],
+        [{"node": "Handle Employer Menu", "type": "main", "index": 0}]
+      ]
+    },
+    "Handle Language Selection": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Handle Main Menu": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Handle Member Menu": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Handle Pensioner Menu": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Handle Employer Menu": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Handle Human Handoff": {
+      "main": [[{"node": "Check Create Chatwoot", "type": "main", "index": 0}]]
+    },
+    "Check Create Chatwoot": {
+      "main": [
+        [{"node": "Create Chatwoot Conversation", "type": "main", "index": 0}],
+        [{"node": "Send WhatsApp Message", "type": "main", "index": 0}]
+      ]
+    },
+    "Create Chatwoot Conversation": {
+      "main": [[{"node": "Send WhatsApp Message", "type": "main", "index": 0}]]
+    },
+    "Send WhatsApp Message": {
+      "main": [[{"node": "Webhook Response", "type": "main", "index": 0}]]
+    },
+    "Forward to Chatwoot": {
+      "main": [[{"node": "Webhook Response", "type": "main", "index": 0}]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 1,
+  "updatedAt": "2024-12-26T00:00:00.000Z",
+  "versionId": "1"
+}

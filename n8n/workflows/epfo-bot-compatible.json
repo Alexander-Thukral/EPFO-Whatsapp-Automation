@@ -1,0 +1,184 @@
+{
+    "name": "EPFO WhatsApp Bot (Compatible)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "whatsapp",
+                "responseMode": "responseNode",
+                "options": {}
+            },
+            "id": "webhook-trigger",
+            "name": "Webhook - Evolution API",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1,
+            "position": [
+                250,
+                300
+            ],
+            "webhookId": "epfo-whatsapp-webhook"
+        },
+        {
+            "parameters": {
+                "jsCode": "const data = $input.item.json.data || $input.item.json;\nconst remoteJid = data.key?.remoteJid || '';\nconst fromMe = data.key?.fromMe || false;\nconst messageText = data.message?.conversation || data.message?.extendedTextMessage?.text || '';\nconst pushName = data.pushName || 'User';\nconst phoneNumber = remoteJid.replace('@s.whatsapp.net', '');\n\nif (fromMe) {\n  return { json: { ignore: true } };\n}\n\nreturn {\n  json: {\n    phoneNumber: phoneNumber,\n    message: messageText.trim(),\n    pushName: pushName,\n    remoteJid: remoteJid,\n    timestamp: new Date().toISOString()\n  }\n};"
+            },
+            "id": "extract-message",
+            "name": "Extract Message Data",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                450,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "boolean": [
+                        {
+                            "value1": "={{ $json.ignore }}",
+                            "value2": true
+                        }
+                    ]
+                }
+            },
+            "id": "check-ignore",
+            "name": "Check If Ignore",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 1,
+            "position": [
+                650,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ {\"status\": \"received\"} }}"
+            },
+            "id": "webhook-response",
+            "name": "Webhook Response",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                850,
+                200
+            ]
+        },
+        {
+            "parameters": {
+                "jsCode": "const phoneNumber = $input.item.json.phoneNumber;\n// Simple echo for testing compatibility\nreturn {\n  json: {\n    phoneNumber: phoneNumber,\n    responseText: 'Hello from compatible workflow! You said: ' + $input.item.json.message\n  }\n};"
+            },
+            "id": "simple-logic",
+            "name": "Simple Logic",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 1,
+            "position": [
+                850,
+                400
+            ]
+        },
+        {
+            "parameters": {
+                "url": "http://evolution:8080/message/sendText/epfo-whatsapp",
+                "authentication": "genericCredentialType",
+                "genericAuthType": "httpHeaderAuth",
+                "sendHeaders": true,
+                "headerParameters": {
+                    "parameters": [
+                        {
+                            "name": "apikey",
+                            "value": "={{ $env.EVOLUTION_API_KEY }}"
+                        }
+                    ]
+                },
+                "sendBody": true,
+                "bodyParameters": {
+                    "parameters": [
+                        {
+                            "name": "number",
+                            "value": "={{ $json.phoneNumber }}"
+                        },
+                        {
+                            "name": "text",
+                            "value": "={{ $json.responseText }}"
+                        }
+                    ]
+                },
+                "options": {}
+            },
+            "id": "send-message",
+            "name": "Send WhatsApp Message",
+            "type": "n8n-nodes-base.httpRequest",
+            "typeVersion": 1,
+            "position": [
+                1100,
+                400
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook - Evolution API": {
+            "main": [
+                [
+                    {
+                        "node": "Extract Message Data",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Extract Message Data": {
+            "main": [
+                [
+                    {
+                        "node": "Check If Ignore",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Check If Ignore": {
+            "main": [
+                [
+                    {
+                        "node": "Webhook Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Simple Logic",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Simple Logic": {
+            "main": [
+                [
+                    {
+                        "node": "Send WhatsApp Message",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Send WhatsApp Message": {
+            "main": [
+                [
+                    {
+                        "node": "Webhook Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    }
+}
